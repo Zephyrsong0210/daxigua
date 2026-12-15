@@ -186,10 +186,10 @@
   var REST = 0.20;                      // 球球恢复系数
   var WALL_E = 0.22;                    // 墙壁恢复系数
   var DAMP = 0.998;                     // 每子步乘性空气阻尼
-  var DAMP_SLOW = 0.97;                 // 低速时更强的阻尼（堆积时快速衰减振动）
+  var DAMP_SLOW = 0.95;                 // 低速时更强的阻尼（堆积时快速衰减振动）
   var SLOW_SPEED = 60;                  // 低于此速度视为「低速」，用强阻尼
   var STOP = 2;                         // 物理清零阈值 (px/s)，必须小于每子步重力增量
-  var READY_SPEED = 25;                 // 「基本静止」判定阈值，用于放球/越线
+  var READY_SPEED = 35;                 // 「基本静止」判定阈值，用于放球/越线
   var TARGET_SCORE = 1000;             // 过关分数
 
   // 11 级水果，从最小到最大
@@ -663,7 +663,7 @@
     if (score > best) { best = score; isNewBest = true; try { localStorage.setItem('sw_best', best); } catch (e) {} }
     bestValueEl.textContent = '最高 ' + best;
     finalScoreEl.textContent = '得分：' + score;
-    finalMaxEl.textContent = '最大合成：' + FRUITS[maxLevel].name;
+    finalMaxEl.textContent = maxLevel > 0 ? ('最大合成：' + FRUITS[maxLevel].name) : '最大合成：无';
     finalBestEl.textContent = isNewBest ? ('历史最高：' + best + ' ｜ 新纪录！') : ('历史最高：' + best);
     finalPassEl.textContent = passed ? ('过关：已达成（用时 ' + formatTime(passTime) + '）') : ('过关：未达成（目标 ' + TARGET_SCORE + ' 分）');
     overlay.classList.add('show');
@@ -683,6 +683,7 @@
     passTime = 0;
     passToastEl.classList.remove('show');
     aimX = W / 2;
+    aiming = false;
     nextLevel = randomLevel();
     scoreEl.textContent = '0';
     overlay.classList.remove('show');
