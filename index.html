@@ -149,6 +149,7 @@
         <div class="name" id="nextName">葡萄</div>
         <canvas id="nextCanvas" width="52" height="52"></canvas>
       </div>
+      <button class="btn" id="undo">回退</button>
       <button class="btn" id="restart">重开</button>
     </div>
   </div>
@@ -190,6 +191,8 @@
   var SLOW_SPEED = 60;                  // 低于此速度视为「低速」，用强阻尼
   var STOP = 2;                         // 物理清零阈值 (px/s)，必须小于每子步重力增量
   var READY_SPEED = 35;                 // 「基本静止」判定阈值，用于放球/越线
+  var FORCE_STILL_SPEED = 50;           // 强制静止速度阈值
+  var FORCE_STILL_STEPS = 96;           // 持续低速多少子步后强制清零（96=0.4秒）
   var TARGET_SCORE = 1000;             // 过关分数
 
   // 11 级水果，从最小到最大
@@ -235,6 +238,7 @@
   var OBSTACLES = [];                    // 当前关卡障碍物（运行时从 LEVELS 取）
   var currentLevel = 0;                  // 当前关卡索引
   var OBST_E = 0.3;                      // 障碍物恢复系数
+  var OBST_FRICTION = 0.5;               // 障碍物切向摩擦（让水果在斜杆/障碍物上能停住，抑制微振）
 
   // ===== 状态 =====
   var fruits = [];       // {x,y,r,level,vx,vy,dead}
@@ -253,6 +257,8 @@
   var startTime = 0;       // 开始时间戳 (ms)
   var passTime = 0;        // 过关用时（秒）
   var aiming = false;      // 触屏瞄准中（按住拖动）
+  var stillTimer = 0;      // 持续低速的子步计数（强制静止用）
+  var history = [];        // 历史快照栈（回退用）
 
   // ===== DOM =====
   var canvas = document.getElementById('canvas');
@@ -486,6 +492,21 @@
       f.vx *= d; f.vy *= d;
       if (sp < STOP) { f.vx = 0; f.vy = 0; }
     }
+    // 强制静止：所有水果持续低速后清零，避免微振导致无法放球（卡死）
+    var allSlow = true;
+    for (i = 0; i < fruits.length; i++) {
+      if (fruits[i].dead) continue;
+      if (Math.hypot(fruits[i].vx, fruits[i].vy) >= FORCE_STILL_SPEED) { allSlow = false; break; }
+    }
+    if (allSlow && fruits.length > 0) {
+      stillTimer++;
+      if (stillTimer > FORCE_STILL_STEPS) {
+        for (i = 0; i < fruits.length; i++) { fruits[i].vx = 0; fruits[i].vy = 0; }
+        stillTimer = 0;
+      }
+    } else {
+      stillTimer = 0;
+    }
   }
 
   function solveCollisions() {
@@ -599,6 +620,7 @@
           f.y = ob.cy + dny * minD;
           var dvn = f.vx * dnx + f.vy * dny;
           if (dvn < 0) { f.vx -= (1 + OBST_E) * dvn * dnx; f.vy -= (1 + OBST_E) * dvn * dny; }
+          applyObstacleFriction(f, dnx, dny);
         }
       } else if (ob.type === 'rect') {
         var rcx = Math.max(ob.x, Math.min(f.x, ob.x + ob.w));
@@ -614,6 +636,7 @@
           f.y = rcy + rny * f.r;
           var rvn = f.vx * rnx + f.vy * rny;
           if (rvn < 0) { f.vx -= (1 + OBST_E) * rvn * rnx; f.vy -= (1 + OBST_E) * rvn * rny; }
+          applyObstacleFriction(f, rnx, rny);
         }
       }
     }
@@ -623,18 +646,28 @@
     // 沿法向推到障碍物外侧
     f.x = c.px + c.nx * f.r;
     f.y = c.py + c.ny * f.r;
-    // 法向速度分量反转并耗散，切向保留（让水果沿障碍物滑落）
+    // 法向速度分量反转并耗散
     var vn = f.vx * c.nx + f.vy * c.ny;
     if (vn < 0) {
       f.vx -= (1 + OBST_E) * vn * c.nx;
       f.vy -= (1 + OBST_E) * vn * c.ny;
     }
+    applyObstacleFriction(f, c.nx, c.ny);
+  }
+
+  function applyObstacleFriction(f, nx, ny) {
+    var tx = -ny, ty = nx;
+    var vt = f.vx * tx + f.vy * ty;
+    f.vx -= vt * OBST_FRICTION * tx;
+    f.vy -= vt * OBST_FRICTION * ty;
   }
 
   // ===== 释放下一个水果 =====
   function release() {
     if (gameOver || !ready) return;
     if (!started) { started = true; startTime = performance.now(); }
+    history.push(snapshot());
+    if (history.length > 20) history.shift();
     var l = nextLevel;
     var f = FRUITS[l];
     var dropY = f.r + 8;
@@ -675,6 +708,8 @@
     maxLevel = 0;
     flashes = [];
     dangerTimer = 0;
+    stillTimer = 0;
+    history = [];
     gameOver = false;
     ready = true;
     passed = false;
@@ -698,6 +733,38 @@
       btns[i].classList.toggle('active', i === idx);
     }
     restart();
+  }
+
+  // ===== 回退一步 =====
+  function snapshot() {
+    return {
+      fruits: fruits.map(function (f) { return { x: f.x, y: f.y, vx: f.vx, vy: f.vy, r: f.r, level: f.level, dead: f.dead }; }),
+      score: score, nextLevel: nextLevel, maxLevel: maxLevel,
+      passed: passed, started: started, startTime: startTime
+    };
+  }
+
+  function restore(snap) {
+    fruits = snap.fruits.map(function (f) { return { x: f.x, y: f.y, vx: f.vx, vy: f.vy, r: f.r, level: f.level, dead: f.dead }; });
+    score = snap.score;
+    nextLevel = snap.nextLevel;
+    maxLevel = snap.maxLevel;
+    passed = snap.passed;
+    started = snap.started;
+    startTime = snap.startTime;
+    scoreEl.textContent = score;
+    drawPreview();
+  }
+
+  function undo() {
+    if (history.length === 0) return;
+    var snap = history.pop();
+    restore(snap);
+    ready = true;
+    gameOver = false;
+    overlay.classList.remove('show');
+    dangerTimer = 0;
+    stillTimer = 0;
   }
 
   // ===== 输入 =====
@@ -983,6 +1050,7 @@
   // ===== 启动 =====
   document.getElementById('restart').addEventListener('click', restart);
   document.getElementById('restart2').addEventListener('click', restart);
+  document.getElementById('undo').addEventListener('click', undo);
   var lvBtns = document.querySelectorAll('#levels .lv-btn');
   for (var bi = 0; bi < lvBtns.length; bi++) {
     (function (idx) {
