@@ -187,12 +187,10 @@
   var REST = 0.20;                      // 球球恢复系数
   var WALL_E = 0.22;                    // 墙壁恢复系数
   var DAMP = 0.998;                     // 每子步乘性空气阻尼
-  var DAMP_SLOW = 0.95;                 // 低速时更强的阻尼（堆积时快速衰减振动）
+  var DAMP_SLOW = 0.98;                 // 低速时适度强阻尼：衰减微振（避免"一直闪"），又不至于把水果粘在障碍物上
   var SLOW_SPEED = 60;                  // 低于此速度视为「低速」，用强阻尼
   var STOP = 2;                         // 物理清零阈值 (px/s)，必须小于每子步重力增量
-  var READY_SPEED = 35;                 // 「基本静止」判定阈值，用于放球/越线
-  var FORCE_STILL_SPEED = 50;           // 强制静止速度阈值
-  var FORCE_STILL_STEPS = 96;           // 持续低速多少子步后强制清零（96=0.4秒）
+  var READY_SPEED = 50;                 // 「基本静止」判定阈值，用于放球/越线（容忍微振）
   var TARGET_SCORE = 1000;             // 过关分数
 
   // 11 级水果，从最小到最大
@@ -238,7 +236,6 @@
   var OBSTACLES = [];                    // 当前关卡障碍物（运行时从 LEVELS 取）
   var currentLevel = 0;                  // 当前关卡索引
   var OBST_E = 0.3;                      // 障碍物恢复系数
-  var OBST_FRICTION = 0.5;               // 障碍物切向摩擦（让水果在斜杆/障碍物上能停住，抑制微振）
 
   // ===== 状态 =====
   var fruits = [];       // {x,y,r,level,vx,vy,dead}
@@ -257,7 +254,7 @@
   var startTime = 0;       // 开始时间戳 (ms)
   var passTime = 0;        // 过关用时（秒）
   var aiming = false;      // 触屏瞄准中（按住拖动）
-  var stillTimer = 0;      // 持续低速的子步计数（强制静止用）
+  var releaseCooldown = 0; // 释放后的冷却（秒），防止“刚释放水果速度还小”被误判为静止而连发
   var history = [];        // 历史快照栈（回退用）
 
   // ===== DOM =====
@@ -488,24 +485,9 @@
       f = fruits[i];
       if (f.dead) { fruits.splice(i, 1); continue; }
       var sp = Math.hypot(f.vx, f.vy);
-      var d = sp < SLOW_SPEED ? DAMP_SLOW : DAMP;   // 低速（堆积）用强阻尼，快速衰减振动
+      var d = sp < SLOW_SPEED ? DAMP_SLOW : DAMP;   // 低速用适度强阻尼衰减微振
       f.vx *= d; f.vy *= d;
       if (sp < STOP) { f.vx = 0; f.vy = 0; }
-    }
-    // 强制静止：所有水果持续低速后清零，避免微振导致无法放球（卡死）
-    var allSlow = true;
-    for (i = 0; i < fruits.length; i++) {
-      if (fruits[i].dead) continue;
-      if (Math.hypot(fruits[i].vx, fruits[i].vy) >= FORCE_STILL_SPEED) { allSlow = false; break; }
-    }
-    if (allSlow && fruits.length > 0) {
-      stillTimer++;
-      if (stillTimer > FORCE_STILL_STEPS) {
-        for (i = 0; i < fruits.length; i++) { fruits[i].vx = 0; fruits[i].vy = 0; }
-        stillTimer = 0;
-      }
-    } else {
-      stillTimer = 0;
     }
   }
 
@@ -620,7 +602,10 @@
           f.y = ob.cy + dny * minD;
           var dvn = f.vx * dnx + f.vy * dny;
           if (dvn < 0) { f.vx -= (1 + OBST_E) * dvn * dnx; f.vy -= (1 + OBST_E) * dvn * dny; }
-          applyObstacleFriction(f, dnx, dny);
+          // 圆盘顶点扰动：水果停在圆盘正上方（对称平衡且几乎静止）时给一点水平扰动，让它滚下
+          if (Math.abs(dnx) < 0.1 && f.y < ob.cy && Math.hypot(f.vx, f.vy) < 5) {
+            f.vx += (f.x >= ob.cx ? 1 : -1) * 1.5;
+          }
         }
       } else if (ob.type === 'rect') {
         var rcx = Math.max(ob.x, Math.min(f.x, ob.x + ob.w));
@@ -636,7 +621,6 @@
           f.y = rcy + rny * f.r;
           var rvn = f.vx * rnx + f.vy * rny;
           if (rvn < 0) { f.vx -= (1 + OBST_E) * rvn * rnx; f.vy -= (1 + OBST_E) * rvn * rny; }
-          applyObstacleFriction(f, rnx, rny);
         }
       }
     }
@@ -652,20 +636,13 @@
       f.vx -= (1 + OBST_E) * vn * c.nx;
       f.vy -= (1 + OBST_E) * vn * c.ny;
     }
-    applyObstacleFriction(f, c.nx, c.ny);
-  }
-
-  function applyObstacleFriction(f, nx, ny) {
-    var tx = -ny, ty = nx;
-    var vt = f.vx * tx + f.vy * ty;
-    f.vx -= vt * OBST_FRICTION * tx;
-    f.vy -= vt * OBST_FRICTION * ty;
   }
 
   // ===== 释放下一个水果 =====
   function release() {
     if (gameOver || !ready) return;
     if (!started) { started = true; startTime = performance.now(); }
+    releaseCooldown = 0.15;
     history.push(snapshot());
     if (history.length > 20) history.shift();
     var l = nextLevel;
@@ -708,7 +685,6 @@
     maxLevel = 0;
     flashes = [];
     dangerTimer = 0;
-    stillTimer = 0;
     history = [];
     gameOver = false;
     ready = true;
@@ -719,6 +695,7 @@
     passToastEl.classList.remove('show');
     aimX = W / 2;
     aiming = false;
+    releaseCooldown = 0;
     nextLevel = randomLevel();
     scoreEl.textContent = '0';
     overlay.classList.remove('show');
@@ -764,7 +741,6 @@
     gameOver = false;
     overlay.classList.remove('show');
     dangerTimer = 0;
-    stillTimer = 0;
   }
 
   // ===== 输入 =====
@@ -827,7 +803,8 @@
         if (fruits[i].dead) continue;
         if (Math.hypot(fruits[i].vx, fruits[i].vy) >= READY_SPEED) { allStill = false; break; }
       }
-      ready = allStill;
+      if (releaseCooldown > 0) releaseCooldown -= dt;
+      ready = allStill && releaseCooldown <= 0;
 
       // 危险判定：静止水果顶部越过警戒线累计
       var anyDanger = false;
