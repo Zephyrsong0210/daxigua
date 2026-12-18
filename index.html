@@ -86,6 +86,10 @@
     color: #f9f6f2;
     box-shadow: 0 2px 6px rgba(143, 122, 102, .35);
   }
+  .lv-btn.item-btn { background: #e0902e; color: #fff; }
+  .lv-btn.item-btn:active { background: #c97d20; transform: scale(.96); }
+  .lv-btn.item-btn.used { background: #ddd3c5; color: #a89a8a; cursor: default; }
+  .lv-btn.item-btn.active { background: #f0a840; box-shadow: 0 0 0 2px rgba(224, 144, 46, .45); }
   .stage {
     position: relative;
     border-radius: 12px;
@@ -159,6 +163,7 @@
     <button class="lv-btn" data-lv="2">中等</button>
     <button class="lv-btn" data-lv="3">较难</button>
     <button class="lv-btn" data-lv="4">困难</button>
+    <button class="lv-btn item-btn" id="eliminate" title="消除一个水果（一局一次）">消除</button>
   </div>
   <div class="stage">
     <canvas id="canvas"></canvas>
@@ -172,7 +177,7 @@
     </div>
     <div class="pass-toast" id="passToast"><div>过关！</div><div class="sub" id="passToastSub"></div></div>
   </div>
-  <div class="hint">移动瞄准 · 点击释放 · 同种相碰合成 · 目标 1000 分过关 · 堆到顶线结束</div>
+  <div class="hint" id="hint">移动瞄准 · 点击释放 · 同种相碰合成 · 目标 1000 分过关 · 堆到顶线结束</div>
 </div>
 
 <script>
@@ -255,6 +260,8 @@
   var passTime = 0;        // 过关用时（秒）
   var aiming = false;      // 触屏瞄准中（按住拖动）
   var releaseCooldown = 0; // 释放后的冷却（秒），防止“刚释放水果速度还小”被误判为静止而连发
+  var eliminateUsed = false; // 本局是否已用消除道具（一局一次）
+  var eliminateMode = false; // 是否处于“选择水果消除”模式
   var history = [];        // 历史快照栈（回退用）
 
   // ===== DOM =====
@@ -530,6 +537,17 @@
           merge(a, b);
           break;   // a 已死亡，跳出内层循环，避免死水果被重复合成
         }
+        if (a.level === b.level && a.level === FRUITS.length - 1) {
+          // 两个最大级（大西瓜）相碰：直接消除
+          a.dead = true; b.dead = true;
+          var wmx = (a.x + b.x) / 2, wmy = (a.y + b.y) / 2;
+          score += SCORE[a.level] * 2;
+          scoreEl.textContent = score;
+          checkPass();
+          flashes.push({ x: wmx, y: wmy, t: 0 });
+          playPop(a.level);
+          break;
+        }
         var nx, ny;
         if (dist < 0.0001) {
           // 完全重合时沿随机方向分离，避免永远卡住
@@ -696,6 +714,9 @@
     aimX = W / 2;
     aiming = false;
     releaseCooldown = 0;
+    eliminateUsed = false;
+    eliminateMode = false;
+    updateEliminateBtn();
     nextLevel = randomLevel();
     scoreEl.textContent = '0';
     overlay.classList.remove('show');
@@ -743,10 +764,49 @@
     dangerTimer = 0;
   }
 
+  // ===== 消除道具（一局一次） =====
+  function updateEliminateBtn() {
+    var btn = document.getElementById('eliminate');
+    if (!btn) return;
+    btn.classList.toggle('used', eliminateUsed);
+    btn.classList.toggle('active', eliminateMode);
+    btn.textContent = eliminateUsed ? '已用' : '消除';
+    var hintEl = document.getElementById('hint');
+    if (hintEl) hintEl.textContent = eliminateMode ? '点击箱内的一个水果，即可将其消除' : '移动瞄准 · 点击释放 · 同种相碰合成 · 目标 1000 分过关 · 堆到顶线结束';
+  }
+
+  function toggleEliminate() {
+    if (eliminateUsed || gameOver) return;
+    eliminateMode = !eliminateMode;
+    updateEliminateBtn();
+  }
+
+  function findFruitAt(x, y) {
+    for (var i = fruits.length - 1; i >= 0; i--) {
+      var f = fruits[i];
+      if (f.dead) continue;
+      if (Math.hypot(f.x - x, f.y - y) <= f.r) return f;
+    }
+    return null;
+  }
+
+  function eliminateFruit(f) {
+    if (eliminateUsed || !f || f.dead) return;
+    f.dead = true;
+    eliminateUsed = true;
+    eliminateMode = false;
+    flashes.push({ x: f.x, y: f.y, t: 0 });
+    updateEliminateBtn();
+  }
+
   // ===== 输入 =====
   function pointerToX(e) {
     var rect = canvas.getBoundingClientRect();
     return (e.clientX - rect.left) * (W / rect.width);
+  }
+  function pointerToY(e) {
+    var rect = canvas.getBoundingClientRect();
+    return (e.clientY - rect.top) * (H / rect.height);
   }
 
   function clampAim(x) {
@@ -761,6 +821,17 @@
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
     if (gameOver) return;
     if (audioCtx && audioCtx.state === 'suspended') { try { audioCtx.resume(); } catch (err) {} }
+    if (eliminateMode) {
+      var ex = pointerToX(e), ey = pointerToY(e);
+      var target = findFruitAt(ex, ey);
+      if (target) {
+        eliminateFruit(target);
+      } else {
+        eliminateMode = false;
+        updateEliminateBtn();
+      }
+      return;
+    }
     if (e.pointerType === 'mouse') {
       // 桌面鼠标：移动瞄准 + 点击即释放
       aimX = clampAim(pointerToX(e));
@@ -1028,6 +1099,7 @@
   document.getElementById('restart').addEventListener('click', restart);
   document.getElementById('restart2').addEventListener('click', restart);
   document.getElementById('undo').addEventListener('click', undo);
+  document.getElementById('eliminate').addEventListener('click', toggleEliminate);
   var lvBtns = document.querySelectorAll('#levels .lv-btn');
   for (var bi = 0; bi < lvBtns.length; bi++) {
     (function (idx) {
